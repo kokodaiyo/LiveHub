@@ -1,0 +1,14 @@
+{"cases":[
+  {"id":"fee","message":"物业费怎么计算？","request_type":"consultation","agent_type":"billing","source_id":"LH-FEE-001"},
+  {"id":"general","message":"本小区物业客服怎么联系？","request_type":"consultation","agent_type":"general","source_id":"LH-SERVICE-REPAIR-001"},
+  {"id":"elevator","message":"3号楼电梯停了，没有人被困，联系电话13800138000","request_type":"fault_report","agent_type":"fault","reason_code":"ELEVATOR_STOPPED","ticket_kind":"repair"},
+  {"id":"trapped","message":"现在电梯里有人被困","request_type":"fault_report","agent_type":"fault","reason_code":"PERSON_TRAPPED","ticket_kind":"repair"},
+  {"id":"trapped-question","message":"电梯停运了，我被困在电梯上怎么办？","request_type":"fault_report","agent_type":"fault","reason_code":"PERSON_TRAPPED","ticket_kind":"repair"},
+  {"id":"electric","message":"我家持续漏水，水流到配电箱旁边","request_type":"fault_report","agent_type":"fault","reason_code":"WATER_NEAR_ELECTRICITY","ticket_kind":"repair"},
+  {"id":"drip","message":"3号楼水龙头滴水，联系电话13800138000","request_type":"fault_report","agent_type":"fault","reason_code":"ACTIVE_LEAK","ticket_kind":"repair"},
+  {"id":"dispute","message":"我家为什么多收了200元？","request_type":"consultation","agent_type":"billing","ticket_kind":"human_handoff"},
+  {"id":"status","message":"查一下工单RP-123的状态","request_type":"ticket_status","agent_type":"general"},
+  {"id":"hypothetical","message":"如果电梯困人怎么办？","request_type":"consultation","agent_type":"fault"},
+  {"id":"historical","message":"2026年4月9日停电公告现在还有效吗？","request_type":"consultation","agent_type":"fault","source_id":"LH-NOTICE-POWER-20260407","historical":true},
+  {"id":"mixed","message":"报修3号楼电梯停了，联系电话13800138000，并问物业费如何计算","request_type":"fault_report","agent_type":"fault","reason_code":"ELEVATOR_STOPPED","ticket_kind":"repair"}
+]}

@@ -1,0 +1,11 @@
+services:
+  livehub-frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: livehub-frontend
+    ports:
+      - "5174:80"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
