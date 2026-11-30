@@ -76,11 +76,13 @@ class LiveHubChatGroundingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(RiskFactCode.PERSON_TRAPPED, {fact.code for fact in result.risk_facts})
         self.assertNotIn("工单已创建", result.response)
 
-    async def test_billing_agent_only_passes_fee_rules_to_grounding(self):
+    async def test_billing_agent_passes_fee_rules_and_payment_notices_to_grounding(self):
         kb = Mock()
         kb.search.return_value = [
             {"document_type": "service_guide", "source_id": "service"},
             {"document_type": "fee_rule", "source_id": "fee"},
+            {"document_type": "notice", "source_id": "payment", "title": "物业费缴费截止通知"},
+            {"document_type": "notice", "source_id": "water", "title": "停水通知"},
         ]
         observed = []
 
@@ -91,11 +93,12 @@ class LiveHubChatGroundingTests(unittest.IsolatedAsyncioTestCase):
         advice = AgentAdvice(agent_type=AgentType.BILLING, action=AgentAction.ANSWER)
         with patch.object(main, "_knowledge_base", kb), patch.object(main, "_livehub_documents", []), patch.object(main, "ground_livehub_hits", ground):
             result = await main._livehub_knowledge_chat(
-                "物业费怎么算", "conv", "trace", time.monotonic(),
+                "物业费开始缴费了吗?", "conv", "trace", time.monotonic(),
                 LiveHubIntentResult(request_type=RequestType.CONSULTATION, confidence=1),
                 advice=advice,
             )
-        self.assertEqual([hit["source_id"] for hit in observed], ["fee"])
+        self.assertEqual([hit["source_id"] for hit in observed], ["fee", "payment"])
+        kb.search.assert_called_once_with("物业费开始缴费了吗?", 10)
         self.assertEqual(result.agent_type, "billing")
 
     async def test_handoff_advice_does_not_claim_ticket_or_personal_balance(self):

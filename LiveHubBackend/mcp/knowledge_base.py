@@ -15,7 +15,7 @@ import hashlib
 import json
 import logging
 import pathlib
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -149,6 +149,12 @@ class KnowledgeBase:
                     "page": doc.page or 0,
                     "event_start": doc.event_start.isoformat() if doc.event_start else "",
                     "event_end": doc.event_end.isoformat() if doc.event_end else "",
+                    "published_at": doc.published_at.isoformat() if doc.published_at else "",
+                    "event_start_at": doc.event_start_at.isoformat() if doc.event_start_at else "",
+                    "event_end_at": doc.event_end_at.isoformat() if doc.event_end_at else "",
+                    "expected_restore_at": doc.expected_restore_at.isoformat() if doc.expected_restore_at else "",
+                    "confirmed_restored_at": doc.confirmed_restored_at.isoformat() if doc.confirmed_restored_at else "",
+                    "status_observed_at": doc.status_observed_at.isoformat() if doc.status_observed_at else "",
                     "source_file": doc.source_file or "",
                     "chunk_index": i,
                     "total_chunks": len(chunks),
@@ -178,7 +184,7 @@ class KnowledgeBase:
             self._collection.delete(ids=removed)
         return sum(len(ids) for _, ids, _, _ in prepared)
 
-    def search(self, query: str, top_k: int = 5, as_of: Optional[date] = None) -> List[Dict[str, Any]]:
+    def search(self, query: str, top_k: int = 5, as_of: Optional[date | datetime] = None) -> List[Dict[str, Any]]:
         """
         混合检索：根据 query 返回语义和业务关键词都相关的文档片段。
 
@@ -203,7 +209,7 @@ class KnowledgeBase:
                 results["distances"][0],
             ):
                 if self.require_validity and not self._is_current(
-                    meta or {}, as_of or datetime.now(ZoneInfo("Asia/Shanghai")).date()
+                    meta or {}, as_of or datetime.now(ZoneInfo("Asia/Shanghai"))
                 ):
                     continue
                 semantic_score = round(1.0 - dist, 4)
@@ -229,12 +235,18 @@ class KnowledgeBase:
                     "page": meta.get("page", 0),
                     "event_start": meta.get("event_start", ""),
                     "event_end": meta.get("event_end", ""),
+                    "published_at": meta.get("published_at", ""),
+                    "event_start_at": meta.get("event_start_at", ""),
+                    "event_end_at": meta.get("event_end_at", ""),
+                    "expected_restore_at": meta.get("expected_restore_at", ""),
+                    "confirmed_restored_at": meta.get("confirmed_restored_at", ""),
+                    "status_observed_at": meta.get("status_observed_at", ""),
                     "source_file": meta.get("source_file", ""),
                 })
 
         return sorted(items, key=lambda item: item["score"], reverse=True)[:top_k]
 
-    def verify_managed_hit(self, hit: Dict[str, Any], as_of: date) -> bool:
+    def verify_managed_hit(self, hit: Dict[str, Any], as_of: date | datetime) -> bool:
         """重新读取当前集合，拒绝缓存中的旧版本、伪片段和失效文档。"""
         try:
             source_id, version = hit["source_id"], hit["version"]
@@ -258,17 +270,35 @@ class KnowledgeBase:
             return False
 
     @staticmethod
-    def _is_current(metadata: Dict[str, Any], as_of: date) -> bool:
+    def _is_current(metadata: Dict[str, Any], as_of: date | datetime) -> bool:
         if metadata.get("status") != "active":
             return False
+        zone = ZoneInfo("Asia/Shanghai")
+        instant = (
+            as_of if isinstance(as_of, datetime)
+            else datetime.combine(as_of, time.min, tzinfo=zone)
+        )
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=zone)
+        instant = instant.astimezone(zone)
+        published = metadata.get("published_at")
+        if published:
+            try:
+                publication = datetime.fromisoformat(published)
+                if publication.tzinfo is None:
+                    publication = publication.replace(tzinfo=zone)
+                if publication > instant:
+                    return False
+            except ValueError:
+                return False
         start = metadata.get("effective_date")
         end = metadata.get("expires_at")
         basis = metadata.get("validity_basis")
         try:
             if basis == "undated_assumed_active":
-                return not end or as_of < date.fromisoformat(end)
-            return basis == "dated" and bool(start) and date.fromisoformat(start) <= as_of and (
-                not end or as_of < date.fromisoformat(end)
+                return not end or instant.date() < date.fromisoformat(end)
+            return basis == "dated" and bool(start) and date.fromisoformat(start) <= instant.date() and (
+                not end or instant.date() < date.fromisoformat(end)
             )
         except (TypeError, ValueError):
             return False

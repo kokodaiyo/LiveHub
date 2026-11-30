@@ -48,7 +48,7 @@
             <dd :class="healthOk ? 'ok' : 'muted'">{{ healthLabel }}</dd>
           </div>
           <div>
-            <dt>知识片段</dt>
+            <dt>已发布文档</dt>
             <dd>{{ knowledgeCount }}</dd>
           </div>
         </dl>
@@ -225,7 +225,9 @@
 
         <article v-show="activeWorkspace === 'knowledge'" class="tool-panel">
           <div class="panel-heading"><h2>资料管理</h2></div>
-          <p class="panel-tip">本小区资料由 knowledge_sources/manifest.json 管理，更新原稿后通过同步脚本发布。对话只引用经过原稿和有效期核验的片段。</p>
+          <p class="panel-tip">阳光花园资料放入 knowledge_sources/ 后自动校验并热更新。未来公告到发布时间自动可见；对话只引用经过原稿和时效核验的片段。</p>
+          <p class="panel-tip">已发布 {{ knowledgeCount }} 篇 · 待发布 {{ scheduledCount }} 篇 · 索引片段 {{ knowledgeChunks }}</p>
+          <p v-if="knowledgeErrors.length" class="panel-tip">导入失败：{{ knowledgeErrors.join('；') }}</p>
         </article>
       </section>
 
@@ -238,7 +240,7 @@
           </article>
           <article class="metric-card">
             <span>知识片段</span>
-            <strong>{{ knowledgeCount }}</strong>
+            <strong>{{ knowledgeChunks }}</strong>
             <small>ChromaDB RAG 文档</small>
           </article>
           <article class="metric-card">
@@ -340,6 +342,9 @@ const healthOk = ref(false)
 const healthLabel = ref('未检查')
 const statusText = ref('')
 const knowledgeCount = ref('-')
+const knowledgeChunks = ref('-')
+const scheduledCount = ref(0)
+const knowledgeErrors = ref([])
 const skills = ref([])
 const searchQuery = ref('物业费收费标准')
 const searchResults = ref([])
@@ -490,7 +495,10 @@ async function loadStats() {
       requestMonitor(settings)
     ])
     if (stats.status === 'fulfilled') {
-      knowledgeCount.value = stats.value.total_chunks ?? stats.value.totalChunks ?? '-'
+      knowledgeCount.value = stats.value.document_count ?? '-'
+      knowledgeChunks.value = stats.value.total_chunks ?? '-'
+      scheduledCount.value = stats.value.scheduled_count ?? 0
+      knowledgeErrors.value = Object.entries(stats.value.errors || {}).map(([file, reason]) => `${file}：${reason}`)
     }
     if (monitor.status === 'fulfilled') {
       monitorData.value = monitor.value

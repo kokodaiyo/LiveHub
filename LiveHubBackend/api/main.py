@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field
 from core.llm_config import get_llm_config
 from core.livehub_contracts import AgentAction, AgentType, GroundedClaim, LiveHubIntentResult, Priority, PriorityDecision, RecentTurn, RequestType, RiskFact, TicketSubmission
 from core.livehub_tickets import SubmissionConflict, TicketStore
-from core.livehub_grounding import ground_livehub_hits
+from core.livehub_grounding import ground_livehub_hits, is_payment_timing_query
 from core.livehub_intent import scan_risk_facts
 from core.livehub_priority import decide_repair_priority
 
@@ -71,6 +71,9 @@ _livehub_recognizer = None
 _ticket_store = None
 _ticket_worker = None
 _backup_worker = None
+_knowledge_worker = None
+_knowledge_lock = asyncio.Lock()
+_knowledge_status: Dict[str, Any] = {"errors": {}, "last_updated_at": None, "signature": None}
 _StageResult = TypeVar("_StageResult")
 
 HTTP_REQUESTS_TOTAL = Counter(
@@ -114,13 +117,14 @@ def _cors_allowed_origins() -> List[str]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _knowledge_base, _knowledge_profile, _livehub_documents, _livehub_recognizer, _orchestrator, _skill_manager, _ticket_store, _ticket_worker, _backup_worker
+    global _knowledge_base, _knowledge_profile, _livehub_documents, _livehub_recognizer, _orchestrator, _skill_manager, _ticket_store, _ticket_worker, _backup_worker, _knowledge_worker, _knowledge_status
 
     from agents.agent_orchestrator import AgentOrchestrator
     from core.intent_recognizer import IntentRecognizer
     from core.skill_loader import SkillManager
     from mcp.knowledge_base import KnowledgeBase
-    from mcp.knowledge_sources import load_knowledge_sources
+    from mcp.auto_knowledge_sources import discover_sources
+    from core.livehub_contracts import KnowledgeDocument
 
     if os.getenv("KNOWLEDGE_PROFILE", "livehub").strip().lower() != "livehub":
         raise ValueError("此项目仅支持 KNOWLEDGE_PROFILE=livehub")
@@ -153,13 +157,61 @@ async def lifespan(app: FastAPI):
         require_validity=True,
         allow_local_fallback=False,
     )
-    manifest_path = pathlib.Path(os.getenv(
-        "LIVEHUB_KNOWLEDGE_MANIFEST",
-        str(pathlib.Path(_ROOT) / "knowledge_sources" / "manifest.json"),
-    ))
-    _livehub_documents = load_knowledge_sources(manifest_path)
+    source_root = pathlib.Path(os.getenv("LIVEHUB_KNOWLEDGE_DIR", str(pathlib.Path(_ROOT) / "knowledge_sources")))
+    community = os.getenv("LIVEHUB_COMMUNITY_NAME", "阳光花园")
+    discovered, errors, signature = await asyncio.to_thread(discover_sources, source_root, community)
+    _livehub_documents = []
+    for raw in discovered:
+        try:
+            _livehub_documents.append(KnowledgeDocument.model_validate(raw).model_dump(mode="json"))
+        except Exception as error:
+            errors[raw["source_file"]] = str(error)
     count = _knowledge_base.sync_managed_documents(_livehub_documents)
+    _knowledge_status = {
+        "errors": errors, "last_updated_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(),
+        "signature": signature,
+    }
     logger.info("LiveHub 已就绪: documents=%s chunks=%s", len(_livehub_documents), count)
+    async def _knowledge_loop():
+        global _livehub_documents, _knowledge_status
+        pending_signature = None
+        while True:
+            await asyncio.sleep(10)
+            try:
+                discovered, errors, signature = await asyncio.to_thread(discover_sources, source_root, community)
+                if signature == _knowledge_status["signature"]:
+                    pending_signature = None
+                    continue
+                if pending_signature != signature:
+                    pending_signature = signature
+                    continue  # require two identical scans so uploads can finish
+                pending_signature = None
+                valid = []
+                for raw in discovered:
+                    try:
+                        valid.append(KnowledgeDocument.model_validate(raw).model_dump(mode="json"))
+                    except Exception as error:
+                        errors[raw["source_file"]] = str(error)
+                previous = {doc["source_file"]: doc for doc in _livehub_documents}
+                for path in errors:
+                    if path in previous:
+                        valid.append(previous[path])  # malformed replacement keeps last good copy
+                async with _knowledge_lock:
+                    if [(doc["source_id"], doc["version"]) for doc in valid] != [
+                        (doc["source_id"], doc["version"]) for doc in _livehub_documents
+                    ]:
+                        await asyncio.to_thread(_knowledge_base.sync_managed_documents, valid)
+                    _livehub_documents = valid
+                    _knowledge_status = {
+                        "errors": errors, "last_updated_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(),
+                        "signature": signature,
+                    }
+                logger.info("知识热更新完成: documents=%s errors=%s", len(valid), len(errors))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("知识热更新失败；继续使用上一版")
+    _knowledge_worker = asyncio.create_task(_knowledge_loop())
     redis_client = None
     try:
         import redis
@@ -191,12 +243,17 @@ async def lifespan(app: FastAPI):
     finally:
         _ticket_worker.cancel()
         _backup_worker.cancel()
+        _knowledge_worker.cancel()
         try:
             await _ticket_worker
         except asyncio.CancelledError:
             pass
         try:
             await _backup_worker
+        except asyncio.CancelledError:
+            pass
+        try:
+            await _knowledge_worker
         except asyncio.CancelledError:
             pass
     logger.info("LiveHub 已关闭")
@@ -243,6 +300,12 @@ class KnowledgeCitation(BaseModel):
     expires_at: Optional[str] = None
     event_start: Optional[str] = None
     event_end: Optional[str] = None
+    published_at: Optional[str] = None
+    event_start_at: Optional[str] = None
+    event_end_at: Optional[str] = None
+    expected_restore_at: Optional[str] = None
+    confirmed_restored_at: Optional[str] = None
+    status_observed_at: Optional[str] = None
     source_file: Optional[str] = None
     section: Optional[str] = None
     page: Optional[int] = None
@@ -568,7 +631,7 @@ async def _livehub_knowledge_chat(
     retrieval_failed = False
     agent_type = advice.agent_type if advice else AgentType.GENERAL
     knowledge_query = (
-        "报修电话 芳群公寓客服 24小时服务"
+        f"报修电话 {os.getenv('LIVEHUB_COMMUNITY_NAME', '阳光花园')}物业客服 24小时服务"
         if recognition.request_type == RequestType.FAULT_REPORT or recognition.needs_clarification
         else message
     )
@@ -577,20 +640,29 @@ async def _livehub_knowledge_chat(
         and (not advice or advice.action != AgentAction.HUMAN_HANDOFF)
         and _should_use_knowledge(message)
     )
-    if _knowledge_base is not None and search_needed:
-        try:
-            hits = await asyncio.to_thread(_knowledge_base.search, knowledge_query, 5)
-            if agent_type == AgentType.BILLING:
-                hits = [hit for hit in hits if hit.get("document_type") == "fee_rule"]
-        except Exception:
-            retrieval_failed = True
-            logger.exception("[trace_id=%s] LiveHub 检索失败", trace_id)
-    as_of = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-    response, verified_citations, claims = await asyncio.to_thread(
-        ground_livehub_hits, knowledge_query, hits, _livehub_documents, _knowledge_base, as_of
-    ) if _knowledge_base is not None else (
-        "本小区资料暂时无法核实，请稍后重试。", [], []
-    )
+    async with _knowledge_lock:
+        as_of = datetime.now(ZoneInfo("Asia/Shanghai"))
+        if _knowledge_base is not None and search_needed:
+            try:
+                result_limit = 10 if agent_type == AgentType.BILLING and is_payment_timing_query(knowledge_query) else 5
+                hits = await asyncio.to_thread(_knowledge_base.search, knowledge_query, result_limit)
+                if agent_type == AgentType.BILLING:
+                    hits = [
+                        hit for hit in hits
+                        if hit.get("document_type") == "fee_rule"
+                        or (
+                            hit.get("document_type") == "notice"
+                            and any(term in hit.get("title", "") for term in ("物业费", "缴费", "收费", "车位费"))
+                        )
+                    ]
+            except Exception:
+                retrieval_failed = True
+                logger.exception("[trace_id=%s] LiveHub 检索失败", trace_id)
+        response, verified_citations, claims = await asyncio.to_thread(
+            ground_livehub_hits, knowledge_query, hits, _livehub_documents, _knowledge_base, as_of
+        ) if _knowledge_base is not None else (
+            "本小区资料暂时无法核实，请稍后重试。", [], []
+        )
     if retrieval_failed:
         response = "本小区知识检索暂时失败，无法核实这项问题，请稍后重试。"
     if recognition.request_type == RequestType.TICKET_STATUS:
@@ -632,6 +704,12 @@ async def _livehub_knowledge_chat(
         validity_basis=entry.validity_basis.value,
         event_start=entry.event_start.isoformat() if entry.event_start else None,
         event_end=entry.event_end.isoformat() if entry.event_end else None,
+        published_at=entry.published_at.isoformat() if entry.published_at else None,
+        event_start_at=entry.event_start_at.isoformat() if entry.event_start_at else None,
+        event_end_at=entry.event_end_at.isoformat() if entry.event_end_at else None,
+        expected_restore_at=entry.expected_restore_at.isoformat() if entry.expected_restore_at else None,
+        confirmed_restored_at=entry.confirmed_restored_at.isoformat() if entry.confirmed_restored_at else None,
+        status_observed_at=entry.status_observed_at.isoformat() if entry.status_observed_at else None,
         source_file=entry.source_file,
         section=entry.section,
         page=entry.page,
@@ -721,7 +799,18 @@ async def search(query: str, top_k: int = 5):
     if _knowledge_base is None:
         raise HTTPException(503, "知识库未就绪")
     try:
-        hits = await asyncio.to_thread(_knowledge_base.search, query, max(1, min(top_k, 10)))
+        async with _knowledge_lock:
+            limit = max(1, min(top_k, 10))
+            # A failed sync may leave new chunks in Chroma. Only the last fully
+            # published source versions may leave the public search endpoint.
+            hits = await asyncio.to_thread(_knowledge_base.search, query, max(limit, _knowledge_base.doc_count))
+            published = {(doc["source_id"], doc["version"]) for doc in _livehub_documents}
+            now = datetime.now(ZoneInfo("Asia/Shanghai"))
+            hits = [
+                hit for hit in hits
+                if (hit.get("source_id"), hit.get("version")) in published
+                and _knowledge_base.verify_managed_hit(hit, now)
+            ][:limit]
     except Exception:
         logger.exception("LiveHub 检索失败")
         raise HTTPException(503, "知识检索暂时失败")
@@ -730,16 +819,30 @@ async def search(query: str, top_k: int = 5):
 
 @app.post("/knowledge/add", tags=["知识库"])
 async def add_knowledge():
-    raise HTTPException(409, "LiveHub 资料由 knowledge_sources/manifest.json 管理，请运行同步脚本")
+    raise HTTPException(409, "请将已核对的原稿放入 knowledge_sources/，系统会自动校验并同步")
 
 
 @app.post("/knowledge/upload", tags=["知识库"])
 async def upload_knowledge():
-    raise HTTPException(409, "LiveHub 资料由 knowledge_sources/manifest.json 管理，请运行同步脚本")
+    raise HTTPException(409, "请将已核对的原稿放入 knowledge_sources/，系统会自动校验并同步")
 
 
 @app.get("/knowledge/stats", tags=["知识库"])
 async def knowledge_stats():
     if _knowledge_base is None:
         raise HTTPException(503, "知识库未就绪")
-    return {"total_chunks": _knowledge_base.doc_count}
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    async with _knowledge_lock:
+        published = sum(
+            (not doc.get("published_at") or datetime.fromisoformat(doc["published_at"]) <= now)
+            and (not doc.get("effective_date") or doc["effective_date"] <= now.date().isoformat())
+            and (not doc.get("expires_at") or doc["expires_at"] > now.date().isoformat())
+            for doc in _livehub_documents
+        )
+        return {
+            "document_count": published,
+            "scheduled_count": len(_livehub_documents) - published,
+            "total_chunks": _knowledge_base.doc_count,
+            "last_updated_at": _knowledge_status["last_updated_at"],
+            "errors": _knowledge_status["errors"],
+        }

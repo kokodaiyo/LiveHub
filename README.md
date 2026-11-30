@@ -14,7 +14,7 @@ cd LiveHubBackend
 docker compose up -d --build
 ```
 
-Compose 使用独立 Redis 与 ChromaDB 服务，应用容器通过网络访问 ChromaDB；无需在宿主机安装 ChromaDB。物业原稿保留在 `LiveHubBackend/knowledge_sources/`，启动时同步到 `livehub_knowledge` 独立集合。
+Compose 使用独立 Redis 与 ChromaDB 服务，应用容器通过网络访问 ChromaDB；无需在宿主机安装 ChromaDB。阳光花园原稿放在 `LiveHubBackend/knowledge_sources/`，容器运行期间会自动校验并热同步到独立知识集合。
 
 前端在 `LiveHubFrontend/` 执行 `npm install` 与 `npm run dev`，生产构建用 `npm run build`。
 

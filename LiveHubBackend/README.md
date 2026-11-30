@@ -1,6 +1,6 @@
 # LiveHub 后端
 
-本目录是 LiveHub 小区物业服务助手的 FastAPI 实现。三类 Agent 分别负责通用咨询、现场故障和物业收费规则答疑；四份 LiveHub Skills 位于 `skills/`。本小区原稿位于 `knowledge_sources/`，由独立 Docker Compose ChromaDB 服务保存检索片段。
+本目录是阳光花园 LiveHub 物业服务助手的 FastAPI 实现。三类 Agent 分别负责通用咨询、现场故障和物业收费规则答疑；四份 LiveHub Skills 位于 `skills/`。本小区原稿位于 `knowledge_sources/`，由独立 Docker Compose ChromaDB 服务保存检索片段。
 
 ## 启动
 
@@ -10,7 +10,7 @@
 docker compose up -d --build
 ```
 
-模型不可用时，请求识别与 P0/P1/P2 风险分级使用后端规则兜底。收费与报修服务原稿没有具体生效日期，接口会保持 `effective_date=null`；2026 年 4 月 9–10 日停电公告仅作历史资料。
+模型不可用时，请求识别与 P0/P1/P2 风险分级使用后端规则兜底。运行中新增、修改或删除 `knowledge_sources/` 内的文件会自动同步，不需要重启。公告的发布时间与事件时间分开判断；预计恢复不等于实际恢复。
 
 ## 接口
 
@@ -20,7 +20,7 @@ docker compose up -d --build
 | `GET /ticket-submissions/{submission_id}` | 工作人员查询提交是否补写成功 |
 | `GET /repair-tickets/{ticket_id}`、`PATCH /repair-tickets/{ticket_id}/status` | 工作人员查报修单、按 `open → in_progress → resolved → closed` 流转 |
 | `GET /handoffs`、`GET /handoffs/{ticket_id}`、`PATCH /handoffs/{ticket_id}` | 工作人员查人工处理单、修改状态 |
-| `GET /knowledge/stats`、`POST /search` | 知识统计与检索 |
+| `GET /knowledge/stats`、`POST /search` | 已发布、待发布文档数，导入错误与检索 |
 | `GET /monitor`、`GET /metrics` | 运行统计与 Prometheus 指标 |
 
 工作人员接口必须带 `X-LiveHub-Admin-Key: <LIVEHUB_ADMIN_TOKEN>`，且未配置令牌时拒绝访问。不要把管理员令牌放在浏览器前端。聊天中的查单问题不绕过此鉴权。
@@ -51,9 +51,9 @@ SQLite 文件在宿主机 `data/handoffs/livehub.db`，容器内为 `/app/data/h
 ## 验证
 
 ```sh
-docker compose exec livehub python scripts/sync_livehub_knowledge.py
+docker compose exec livehub python scripts/sync_livehub_knowledge.py --dry-run
 docker compose exec livehub python -m unittest discover -s tests -p 'test_*.py' -q
 docker compose exec livehub python evaluation/run_fixed_regression.py --strict
 ```
 
-前端使用 `npm run build` 验证。优先级规则 `livehub-demo-v1` 待物业确认，首版没有值班通知、送达确认、自动派工或住户自助查询工单详情。
+前端使用 `npm run build` 验证。上述知识脚本只用于人工检查；日常热更新由应用自动完成。优先级规则 `livehub-demo-v1` 待物业确认，首版没有值班通知、送达确认、自动派工或住户自助查询工单详情。

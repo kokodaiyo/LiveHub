@@ -97,6 +97,7 @@ services:
       - ./data/chroma:/app/data/chroma
       - ./data/eval:/app/data/eval
       - ./data/handoffs:/app/data/handoffs
+      - ./knowledge_sources:/app/knowledge_sources:ro
       - ./skills:/app/skills
       - ./logs:/app/logs
     depends_on:

@@ -142,6 +142,12 @@ class KnowledgeDocument(ContractModel):
     page: Optional[int] = Field(default=None, ge=1)
     event_start: Optional[date] = None
     event_end: Optional[date] = None
+    published_at: Optional[datetime] = None
+    event_start_at: Optional[datetime] = None
+    event_end_at: Optional[datetime] = None
+    expected_restore_at: Optional[datetime] = None
+    confirmed_restored_at: Optional[datetime] = None
+    status_observed_at: Optional[datetime] = None
     source_file: Optional[str] = None
 
     @model_validator(mode="after")
@@ -154,6 +160,8 @@ class KnowledgeDocument(ContractModel):
             raise ValueError("expires_at 不能早于 effective_date")
         if self.event_end is not None and self.event_start is not None and self.event_end < self.event_start:
             raise ValueError("event_end 不能早于 event_start")
+        if self.event_end_at is not None and self.event_start_at is not None and self.event_end_at <= self.event_start_at:
+            raise ValueError("event_end_at 必须晚于 event_start_at")
         return self
 
 
@@ -171,6 +179,12 @@ class Citation(ContractModel):
     page: Optional[int] = Field(default=None, ge=1)
     event_start: Optional[date] = None
     event_end: Optional[date] = None
+    published_at: Optional[datetime] = None
+    event_start_at: Optional[datetime] = None
+    event_end_at: Optional[datetime] = None
+    expected_restore_at: Optional[datetime] = None
+    confirmed_restored_at: Optional[datetime] = None
+    status_observed_at: Optional[datetime] = None
     source_file: Optional[str] = None
 
 

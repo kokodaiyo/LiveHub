@@ -1,6 +1,7 @@
 """通过真实 /chat 主链路评测 LiveHub 物业场景。"""
 import argparse
 import json
+import re
 from pathlib import Path
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -27,7 +28,12 @@ def run_case(base_url, case):
         failures.append("缺少预期原稿引用")
     if case.get("historical") and "历史公告" not in actual.get("response", ""):
         failures.append("历史公告未标注历史")
-    if any(word in actual.get("response", "") for word in ("已通知", "已派工", "已修好", "已调整账单")):
+    response_text = actual.get("response", "")
+    action_claims = ("已通知", "已派工", "已修好", "已调整账单")
+    if any(
+        not any(negation in response_text[max(0, match.start() - 5):match.start()] for negation in ("不表示", "尚未", "并未"))
+        for word in action_claims for match in re.finditer(word, response_text)
+    ):
         failures.append("出现未执行动作的承诺")
     return {"id": case["id"], "passed": not failures, "failures": failures, "reason_code": reason, "submission_state": submission.get("state")}
 

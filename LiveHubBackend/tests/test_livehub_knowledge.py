@@ -1,7 +1,10 @@
 import tempfile
 import unittest
-from datetime import date
+import importlib
+from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from mcp.knowledge_base import KnowledgeBase
 from mcp.knowledge_sources import load_knowledge_sources
@@ -136,6 +139,107 @@ class LiveHubKnowledgeTests(unittest.TestCase):
         self.assertIn("历史公告", response)
         self.assertIn("不能据此确认当前状态", response)
 
+    def test_future_notice_becomes_visible_at_publication_without_resync(self):
+        doc = {
+            "source_id": "SG-NOTICE-FUTURE", "title": "阳光花园电梯停运通知",
+            "content": "阳光花园电梯停运时间：2026年12月2日00:00至12月4日24:00",
+            "document_type": "notice", "version": "v1",
+            "validity_basis": "dated", "effective_date": "2026-12-01",
+            "published_at": "2026-12-01T10:00:00+08:00",
+            "event_start_at": "2026-12-02T00:00:00+08:00",
+            "event_end_at": "2026-12-05T00:00:00+08:00",
+        }
+        self.kb.sync_managed_documents([doc])
+        zone = ZoneInfo("Asia/Shanghai")
+        self.assertEqual(self.kb.search("电梯停运", as_of=datetime(2026, 12, 1, 9, 59, tzinfo=zone)), [])
+        self.assertEqual(
+            len(self.kb.search("电梯停运", as_of=datetime(2026, 12, 1, 10, 0, tzinfo=zone))), 1
+        )
+        hits = self.kb.search("电梯停运", as_of=datetime(2026, 12, 1, 10, 1, tzinfo=zone))
+        answer, _, _ = ground_livehub_hits(
+            "电梯停运", hits, [doc], self.kb, datetime(2026, 12, 1, 10, 1, tzinfo=zone)
+        )
+        self.assertIn("计划公告", answer)
+
+    def test_stale_outage_status_is_not_presented_as_current(self):
+        doc = {
+            "source_id": "SG-NOTICE-OUTAGE", "title": "阳光花园停水通知",
+            "content": "阳光花园停水时间：2026年11月29日13:45，目前正在抢修中",
+            "document_type": "notice", "version": "v1",
+            "validity_basis": "dated", "effective_date": "2026-11-29",
+            "published_at": "2026-11-29T14:30:00+08:00",
+            "event_start_at": "2026-11-29T13:45:00+08:00",
+            "expected_restore_at": "2026-11-29T20:00:00+08:00",
+            "status_observed_at": "2026-11-29T14:30:00+08:00",
+        }
+        self.kb.sync_managed_documents([doc])
+        now = datetime(2026, 11, 30, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        hits = self.kb.search("现在停水吗", as_of=now)
+        answer, _, _ = ground_livehub_hits("现在停水吗", hits, [doc], self.kb, now)
+        self.assertIn("当前实际状态缺少后续确认", answer)
+        self.assertIn("预计恢复时间不是实际恢复证明", answer)
+
+    def test_later_confirmed_restoration_supersedes_outage_notice(self):
+        outage = {
+            "source_id": "N-OUTAGE", "title": "阳光花园停水通知",
+            "content": "阳光花园停水时间：2026年11月29日13:45，目前正在抢修中",
+            "document_type": "notice", "version": "v1", "validity_basis": "dated",
+            "effective_date": "2026-11-29", "published_at": "2026-11-29T14:30:00+08:00",
+            "event_start_at": "2026-11-29T13:45:00+08:00",
+            "status_observed_at": "2026-11-29T14:30:00+08:00",
+        }
+        restored = {
+            "source_id": "N-RESTORE", "title": "阳光花园恢复供水通知",
+            "content": "阳光花园已恢复供水。实际恢复供水时间：2026年11月29日22:10。",
+            "document_type": "notice", "version": "v1", "validity_basis": "dated",
+            "effective_date": "2026-11-30", "published_at": "2026-11-30T08:30:00+08:00",
+            "event_start_at": "2026-11-29T22:10:00+08:00",
+            "confirmed_restored_at": "2026-11-29T22:10:00+08:00",
+        }
+        self.kb.sync_managed_documents([outage, restored])
+        now = datetime(2026, 11, 30, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        hits = self.kb.search("现在停水吗", as_of=now)
+        answer, citations, _ = ground_livehub_hits("现在停水吗", hits, [outage, restored], self.kb, now)
+        self.assertTrue(citations)
+        self.assertEqual({item.source_id for item in citations}, {"N-RESTORE"})
+        self.assertIn("已确认恢复供水", answer)
+
+    def test_payment_deadline_notice_becomes_historical_after_deadline(self):
+        doc = {
+            "source_id": "N-DEADLINE", "title": "阳光花园物业费缴费截止通知",
+            "content": "阳光花园物业服务费将于2026年11月30日24:00正式截止。",
+            "document_type": "notice", "version": "v1", "validity_basis": "dated",
+            "effective_date": "2026-11-30", "published_at": "2026-11-30T09:00:00+08:00",
+            "event_end_at": "2026-12-01T00:00:00+08:00",
+        }
+        self.kb.sync_managed_documents([doc])
+        zone = ZoneInfo("Asia/Shanghai")
+        for at, historical in (
+            (datetime(2026, 11, 30, 10, tzinfo=zone), False),
+            (datetime(2026, 12, 1, 1, tzinfo=zone), True),
+        ):
+            hits = self.kb.search("物业费缴费截止时间", as_of=at)
+            answer, citations, _ = ground_livehub_hits("物业费缴费截止时间", hits, [doc], self.kb, at)
+            self.assertTrue(citations)
+            self.assertEqual("历史缴费公告" in answer, historical)
+
+    def test_payment_start_question_uses_new_notice_instead_of_price_rows(self):
+        docs = [document(), {
+            "source_id": "N-DEADLINE", "title": "阳光花园物业费缴费截止通知",
+            "content": "阳光花园第四季度物业服务费收缴工作将于今日（2026年11月30日）24:00正式截止。",
+            "document_type": "notice", "version": "v1", "validity_basis": "dated",
+            "effective_date": "2026-11-30", "published_at": "2026-11-30T09:00:00+08:00",
+            "event_end_at": "2026-12-01T00:00:00+08:00",
+        }]
+        self.kb.sync_managed_documents(docs)
+        at = datetime(2026, 11, 30, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+        question = "物业费开始缴费了吗?"
+        hits = self.kb.search(question, 10, as_of=at)
+        answer, citations, _ = ground_livehub_hits(question, hits, docs, self.kb, at)
+        self.assertTrue(citations)
+        self.assertEqual({item.source_id for item in citations}, {"N-DEADLINE"})
+        self.assertIn("24:00正式截止", answer)
+
     def test_expired_notice_cannot_ground_answer(self):
         doc = document(expires_at="2026-04-11")
         self.kb.sync_managed_documents([doc])
@@ -164,6 +268,20 @@ class LiveHubKnowledgeTests(unittest.TestCase):
         )
         self.assertIn("未找到足以核实", answer)
         self.assertEqual((citations, claims), ([], []))
+
+
+class PublicKnowledgeSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_search_only_exposes_published_snapshot_after_partial_sync(self):
+        api_main = importlib.import_module("api.main")
+        kb = KnowledgeBase.__new__(KnowledgeBase)
+        kb.require_validity = True
+        kb._collection = FakeCollection()
+        approved = document("APPROVED")
+        unapproved = document("NEW-UNCOMMITTED")
+        kb.sync_managed_documents([approved, unapproved])
+        with patch.object(api_main, "_knowledge_base", kb), patch.object(api_main, "_livehub_documents", [approved]):
+            result = await api_main.search("物业费", 5)
+        self.assertEqual([hit["source_id"] for hit in result["results"]], ["APPROVED"])
 
 
 if __name__ == "__main__":
